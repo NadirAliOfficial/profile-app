@@ -12,13 +12,15 @@ ALLOWED = {"png", "jpg", "jpeg", "gif", "webp"}
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 4 * 1024 * 1024
+app.config["DATABASE"] = os.environ.get("PROFILE_DB", DB)
 os.makedirs(UPLOADS, exist_ok=True)
 
 
 def db():
     if "db" not in g:
-        g.db = sqlite3.connect(DB)
+        g.db = sqlite3.connect(app.config["DATABASE"])
         g.db.row_factory = sqlite3.Row
+        create_table(g.db)
     return g.db
 
 
@@ -29,8 +31,7 @@ def close_db(exc):
         conn.close()
 
 
-def init_db():
-    conn = sqlite3.connect(DB)
+def create_table(conn):
     conn.execute(
         """CREATE TABLE IF NOT EXISTS profiles (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -40,7 +41,18 @@ def init_db():
         )"""
     )
     conn.commit()
+
+
+def init_db():
+    conn = sqlite3.connect(app.config["DATABASE"])
+    create_table(conn)
     conn.close()
+
+
+def remove_image(name):
+    path = os.path.join(UPLOADS, name or "")
+    if name and os.path.exists(path):
+        os.remove(path)
 
 
 def save_image(file):
@@ -97,12 +109,15 @@ def edit(pid):
         about = request.form.get("about", "").strip()
         if not name:
             return render_template("form.html", error="Name is required", profile=row)
-        image = save_image(request.files.get("image")) or row["image"]
+        new_image = save_image(request.files.get("image"))
+        image = new_image or row["image"]
         conn.execute(
             "UPDATE profiles SET name = ?, about = ?, image = ? WHERE id = ?",
             (name, about, image, pid),
         )
         conn.commit()
+        if new_image:
+            remove_image(row["image"])
         return redirect(url_for("profile", pid=pid))
     return render_template("form.html", error=None, profile=row)
 
@@ -111,10 +126,8 @@ def edit(pid):
 def delete(pid):
     conn = db()
     row = conn.execute("SELECT image FROM profiles WHERE id = ?", (pid,)).fetchone()
-    if row and row["image"]:
-        path = os.path.join(UPLOADS, row["image"])
-        if os.path.exists(path):
-            os.remove(path)
+    if row:
+        remove_image(row["image"])
     conn.execute("DELETE FROM profiles WHERE id = ?", (pid,))
     conn.commit()
     return redirect(url_for("index"))
@@ -122,4 +135,4 @@ def delete(pid):
 
 if __name__ == "__main__":
     init_db()
-    app.run(debug=True, port=5000)
+    app.run(debug=os.environ.get("FLASK_DEBUG") == "1", port=5000)
